@@ -9,82 +9,13 @@ jobs:
   test:
     uses: ./.github/workflows/test.yml
 
-  deploy:
+  build:
     needs: test
-    runs-on: ubuntu-latest
-
-    steps:
-      - name : Checkout repo
-        uses: actions/checkout@v7
-
-      - name: Log in to Github Container Registry
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+    uses: ./.github/workflows/_build.yml
+    secrets: inherit
 
 
-      - name: Build and push backend image
-        run: |
-          cd Backend
-          docker buildx build \
-            --platform linux/arm64/v8 \
-            --push \
-            -t ghcr.io/${{ github.repository_owner }}/backend:${{ github.sha }} .
-
-      - name: Build and push frontend image
-        env:
-          BACKEND_URL: https://rouhijat.fi/api/v1/public
-          REVALIDATE: 180
-        run: |
-          cd Frontend
-          docker buildx build \
-            --platform linux/arm64/v8 \
-            --build-arg BACKEND_URL=${{ env.BACKEND_URL }} \
-            --build-arg REVALIDATE=${{ env.REVALIDATE }} \
-            --build-arg INTERNAL_BACKEND_URL=${{ secrets.INTERNAL_BACKEND_URL }} \
-            --build-arg PRIVATE_BACKEND_URL=${{ secrets.PRIVATE_BACKEND_URL }} \
-            --push \
-            -t ghcr.io/${{ github.repository_owner }}/frontend:${{ github.sha }} .
-
-      - name: Deploy to VM
-        if: success()
-        uses: appleboy/ssh-action@master
-        with:
-          host: ${{ secrets.HOST }}
-          username: ${{ secrets.USERNAME }}
-          key: ${{ secrets.SSH_KEY }}
-          script: |
-            cd Rouhijat/
-            git fetch origin main
-
-            if ! git ls-files --error-unmatch Backend/prisma/migrations >/dev/null 2>&1 && [ -d Backend/prisma/migrations ]; then
-              mv Backend/prisma/migrations "Backend/prisma/migrations.diverged.$(date +%Y%m%d%H%M%S)"
-            fi
-
-            git reset --hard origin/main
-            git clean -ffd Backend/prisma/migrations
-
-            export BACKEND_IMAGE=ghcr.io/${{ github.repository_owner }}/backend:${{ github.sha }}
-            export FRONTEND_IMAGE=ghcr.io/${{ github.repository_owner }}/frontend:${{ github.sha }}
-
-            docker pull $BACKEND_IMAGE
-            docker pull $FRONTEND_IMAGE
-
-            old_backend_image=$(docker compose ps | grep backend | awk '{print $2}')
-            old_frontend_image=$(docker compose ps | grep frontend | awk '{print $2}')
-
-            docker compose down
-
-            docker compose up -d
-
-            docker rmi $old_backend_image
-            docker rmi $old_frontend_image
-
-            echo "Deployed successfully"
+  deploy:
+    needs: build
+    uses: ./.github/workflows/_deploy.yml
+    secrets: inherit

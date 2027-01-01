@@ -1,0 +1,105 @@
+name: Deploy to production
+
+on:
+  workflow_call:
+
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+
+      - name: Fetch full git history
+        run: git fetch --prune --unshallow
+
+      - name: Copy config files to VM
+        uses: appleboy/scp-action@v1
+        with:
+          host: ${{ secrets.HOST }}
+          username: ${{ secrets.USERNAME }}
+          key: ${{ secrets.SSH_KEY }}
+          source: nginx/default.conf,docker-compose.yml
+          target: tmp/
+
+      - name: Deploy to VM
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.HOST }}
+          username: ${{ secrets.USERNAME }}
+          key: ${{ secrets.SSH_KEY }}
+          script: |
+            set -e
+
+            mkdir -p "$HOME/Rouhijat"
+            cd "$HOME/Rouhijat"
+
+            if [ -f ~/tmp/docker-compose.yaml ]; then
+              mv ~/tmp/docker-compose.yaml ./docker-compose.yaml
+            fi
+
+            if [ -f ~/tmp/default.conf ]; then
+              mv ~/tmp/default.conf ./nginx/default.conf
+            fi
+
+            rm -rf ~/tmp
+
+            loggedIn=false
+            check_logged_in() {
+              if [ "$loggedIn" = true ]; then
+                return
+              fi
+              echo ${{ github.token }} | sudo docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+              loggedIn=true
+            }
+
+            STATE_FILE=deployed-images.env
+            touch "$STATE_FILE"
+
+            source "$STATE_FILE" || true
+
+            check_logged_in
+            FRONTEND_IMAGE=ghcr.io/${{ github.repository_owner }}/frontend:${{ github.sha }}
+            BACKEND_IMAGE=ghcr.io/${{ github.repository_owner }}/backend:${{ github.sha }}
+            sudo docker pull "$FRONTEND_IMAGE"
+            sudo docker pull "$BACKEND_IMAGE"
+
+            if [ "$loggedIn" = true ]; then
+              sudo docker logout ghcr.io
+            fi
+
+            if ! sudo docker network ls --format '{{.Name}}' | grep -q '^web$'; then
+              sudo docker network create web
+            fi
+
+            sudo docker compose down || true
+
+            cat > .env <<EOF
+            FRONTEND_IMAGE=$FRONTEND_IMAGE
+            BACKEND_IMAGE=$BACKEND_IMAGE
+            DB_USER=${{ secrets.DB_USER }}
+            DB_PASSWORD=${{ secrets.DB_PASSWORD }}
+            DB_NAME=${{ secrets.DB_NAME }}
+            JWT_SECRET=$(openssl rand -hex 32)
+            GOOGLE_CLIENT_ID=${{ secrets.GOOGLE_CLIENT_ID }}
+            GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }}
+            TOKEN=${{ secrets.TOKEN }}
+            EOF
+
+            sudo docker compose --env-file .env up -d
+
+            rm .env
+
+            cat > $STATE_FILE <<EOF
+            CURRENT_FRONTEND_IMAGE=$FRONTEND_IMAGE
+            CURRENT_BACKEND_IMAGE=$BACKEND_IMAGE
+            EOF
+
+            if [ -n "$CURRENT_FRONTEND_IMAGE" ] && [ "$CURRENT_FRONTEND_IMAGE" != "$FRONTEND_IMAGE" ] || [ -n "$CURRENT_BACKEND_IMAGE" ] && [ "$CURRENT_BACKEND_IMAGE" != "$BACKEND_IMAGE" ]; then
+              sudo docker rmi "$CURRENT_FRONTEND_IMAGE" || true
+            fi
+
+            if [ -n "$CURRENT_BACKEND_IMAGE" ] && [ "$CURRENT_BACKEND_IMAGE" != "$BACKEND_IMAGE" ]; then
+              sudo docker rmi "$CURRENT_BACKEND_IMAGE" || true
+            fi
