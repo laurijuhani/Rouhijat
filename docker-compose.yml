@@ -29,8 +29,8 @@ services:
     image: ${FRONTEND_IMAGE}
     restart: unless-stopped
     environment:
-      INTERNAL_BACKEND_URL=http://backend:3003/api/v1/public
-      PRIVATE_BACKEND_URL=http://backend:3003/api/v1/internal
+      INTERNAL_BACKEND_URL: http://backend:3003/api/v1/public
+      PRIVATE_BACKEND_URL: http://backend:3003/api/v1/internal
     networks:
       - internal
 
